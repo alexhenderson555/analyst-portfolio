@@ -20,12 +20,14 @@
 |---|---|---|---|
 | 1 | System Context Diagram | C4 Level 1 (Mermaid) | [01-context/CONTEXT.md](01-context/CONTEXT.md) |
 | 2 | Entity Relationship Diagram | Mermaid ERD | [02-data/ERD.md](02-data/ERD.md) |
-| 3 | Use Case Diagram | UML | [03-usecase/USE_CASE.md](03-usecase/USE_CASE.md) |
+| 3a | Use Case Diagram | UML | [03-usecase/USE_CASE.md](03-usecase/USE_CASE.md) |
+| 3b | User Stories | INVEST + AC | [03-usecase/USER_STORIES.md](03-usecase/USER_STORIES.md) |
 | 4 | BPMN: «Доставка персонального дайджеста» | BPMN-swimlanes | [04-bpmn/DIGEST_PROCESS.md](04-bpmn/DIGEST_PROCESS.md) |
 | 5 | UML Sequence: «AI-чат с tool-use фильтрацией» | UML Sequence | [05-sequence/AI_CHAT.md](05-sequence/AI_CHAT.md) |
 | 6 | SRS: «Семантический поиск вакансий (Pro)» | functional spec + AC | [06-srs/SEMANTIC_SEARCH_SRS.md](06-srs/SEMANTIC_SEARCH_SRS.md) |
 | 7a | API-контракт (фрагмент) | OpenAPI 3.1 | [07-api/openapi-fragment.yaml](07-api/openapi-fragment.yaml) |
 | 7b | Аналитические SQL-запросы | PostgreSQL | [07-api/analytics-queries.sql](07-api/analytics-queries.sql) |
+| 8 | Case Studies | Problem → Decision → Outcome | [08-cases/CASES.md](08-cases/CASES.md) |
 
 ## Как читать
 
