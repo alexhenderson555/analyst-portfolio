@@ -1,0 +1,387 @@
+openapi: 3.1.0
+info:
+  title: Proshli API (Fragment)
+  version: 1.0.0
+  description: |
+    Фрагмент контракта API Proshli — иллюстративные эндпоинты для портфолио.
+    Полный контракт находится в основном репозитории проекта.
+    Документ совместим с openapi-generator и Redoc.
+  contact:
+    name: Alexey Feskov
+    email: alexeyfeskov555@gmail.com
+
+servers:
+  - url: https://api.proshli.ru/v1
+    description: Production
+  - url: https://staging.api.proshli.ru/v1
+    description: Staging
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Vacancies
+    description: Поиск, ранжирование и публикация вакансий
+  - name: Billing
+    description: Подписки и платежи
+  - name: Webhooks
+    description: Входящие webhooks от внешних систем
+
+paths:
+  /vacancies/match-feed:
+    get:
+      tags: [Vacancies]
+      summary: Получить персональный match-feed
+      description: |
+        Возвращает top-N вакансий, реранжированных LLM на основе резюме пользователя.
+        При недоступности LLM деградирует на чистый cosine similarity.
+        Результат кэшируется в `match_reasoning` на 6 часов на пару (resume_id, vacancy_id).
+      operationId: getMatchFeed
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 10
+        - name: include_reasoning
+          in: query
+          description: Возвращать ли LLM-обоснование релевантности
+          schema:
+            type: boolean
+            default: true
+      responses:
+        '200':
+          description: Список вакансий с match-score
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MatchFeedResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: У пользователя нет резюме
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: NO_RESUME
+                message: Upload a resume to enable personalized feed
+                upsell_url: /resume/new
+
+  /vacancies/search/semantic:
+    get:
+      tags: [Vacancies]
+      summary: Семантический поиск вакансий (Pro)
+      description: |
+        Векторизует запрос пользователя через Voyage-v3 (1024-d),
+        ищет по cosine similarity в pgvector, возвращает top-N
+        с применением пост-фильтров.
+
+        Доступен только подписчикам Pro и Employer.
+      operationId: searchSemantic
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 500
+          example: опыт распределённых систем и kafka
+        - name: salary_from
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+        - name: location
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 50
+      responses:
+        '200':
+          description: Результаты поиска
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SemanticSearchResponse'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                empty_query:
+                  value:
+                    code: EMPTY_QUERY
+                    message: Query must not be empty
+                too_long:
+                  value:
+                    code: QUERY_TOO_LONG
+                    message: Query exceeds maximum length
+                    details: { max: 500, got: 547 }
+        '403':
+          description: Требуется подписка Pro
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: PRO_REQUIRED
+                message: Semantic search is available for Pro subscribers
+                details: { upsell_url: /billing }
+        '503':
+          description: Сервис эмбеддингов недоступен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: EMBEDDING_UNAVAILABLE
+                message: Embedding service is temporarily unavailable
+                details: { fallback_url: /vacancies/search?q=... }
+
+  /billing/subscribe:
+    post:
+      tags: [Billing]
+      summary: Создать подписку
+      description: |
+        Создаёт запись Subscription в статусе `pending` и возвращает
+        confirmation URL ЮKassa для оплаты.
+        После успешной оплаты subscription активируется webhook-ом.
+      operationId: createSubscription
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [plan_slug]
+              properties:
+                plan_slug:
+                  type: string
+                  enum: [pro, employer]
+                return_url:
+                  type: string
+                  format: uri
+                  description: Куда вернуть пользователя после оплаты
+      responses:
+        '201':
+          description: Подписка создана, ожидает оплаты
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [subscription_id, confirmation_url, expires_at]
+                properties:
+                  subscription_id:
+                    type: string
+                    format: uuid
+                  confirmation_url:
+                    type: string
+                    format: uri
+                    description: ЮKassa-страница оплаты
+                  expires_at:
+                    type: string
+                    format: date-time
+                    description: До этого момента можно завершить оплату
+        '402':
+          description: Текущая подписка ещё активна
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /webhooks/yookassa:
+    post:
+      tags: [Webhooks]
+      summary: Webhook ЮKassa
+      description: |
+        Обрабатывает события `payment.succeeded`, `payment.canceled`,
+        `payment.waiting_for_capture`.
+
+        Идемпотентен по `event.id`: повторная доставка не вызывает побочных эффектов.
+        Подписи проверяются через HMAC по shared secret из vault.
+      operationId: yookassaWebhook
+      security: []
+      parameters:
+        - name: X-Yookassa-Signature
+          in: header
+          required: true
+          schema:
+            type: string
+            description: HMAC-SHA256 от тела запроса
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/YookassaEvent'
+      responses:
+        '200':
+          description: Событие принято (даже если уже обрабатывалось ранее)
+        '401':
+          description: Невалидная подпись
+        '422':
+          description: Неподдерживаемый тип события (логируется, не падает)
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        JWT в HttpOnly cookie или Authorization header.
+        Кука предпочтительна для web-клиента.
+
+  schemas:
+    Vacancy:
+      type: object
+      required: [id, title, company, source, published_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        company:
+          type: string
+        location:
+          type: string
+          nullable: true
+        salary_from:
+          type: integer
+          nullable: true
+        salary_to:
+          type: integer
+          nullable: true
+        source:
+          type: string
+          enum: [hh, habr, tg, corp, proshli]
+        published_at:
+          type: string
+          format: date-time
+        ai_summary:
+          type: string
+          nullable: true
+          description: 1-2 предложения AI-резюме описания
+
+    MatchedVacancy:
+      allOf:
+        - $ref: '#/components/schemas/Vacancy'
+        - type: object
+          required: [match_score]
+          properties:
+            match_score:
+              type: number
+              minimum: 0
+              maximum: 1
+            reasoning:
+              type: string
+              nullable: true
+              description: LLM-объяснение релевантности (доступно при include_reasoning=true)
+
+    MatchFeedResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MatchedVacancy'
+        degraded:
+          type: boolean
+          default: false
+          description: true, если LLM-реранкер недоступен и использован чистый cosine
+
+    SemanticSearchResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MatchedVacancy'
+        low_confidence:
+          type: boolean
+          default: false
+          description: true, если max(match_score) < 0.5
+        stale_resume_embedding:
+          type: boolean
+          default: false
+          description: true, если эмбеддинг резюме устарел относительно текущего содержимого
+
+    YookassaEvent:
+      type: object
+      required: [event, object]
+      properties:
+        event:
+          type: string
+          enum:
+            - payment.succeeded
+            - payment.canceled
+            - payment.waiting_for_capture
+        object:
+          type: object
+          required: [id, status]
+          properties:
+            id:
+              type: string
+              description: ЮKassa payment id
+            status:
+              type: string
+            amount:
+              type: object
+              properties:
+                value:
+                  type: string
+                  description: Сумма как строка (избегаем floating-point)
+                currency:
+                  type: string
+                  enum: [RUB]
+            metadata:
+              type: object
+              properties:
+                subscription_id:
+                  type: string
+                  format: uuid
+
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          example: PRO_REQUIRED
+        message:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+
+  responses:
+    Unauthorized:
+      description: JWT отсутствует или невалиден
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ValidationError:
+      description: Ошибки валидации входных данных
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
